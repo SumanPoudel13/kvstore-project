@@ -2,8 +2,15 @@ import copy
 import math
 import time
 
-from kvstore.index import STRING, Entry, SortedIndex
+from kvstore.index import HASH, LIST, STRING, Entry, LinearMap, SortedIndex
 from kvstore.storage import DATA_FILE, AppendLog
+
+WRONGTYPE = "WRONGTYPE Operation against a key holding the wrong kind of value"
+NOT_INTEGER = "ERR value is not an integer or out of range"
+
+
+class CommandError(Exception):
+    pass
 
 
 class Database:
@@ -23,7 +30,10 @@ class Database:
         handler = getattr(self, "_cmd_" + words[0].lower(), None)
         if handler is None:
             return [f"ERR unknown command '{words[0]}'"]
-        result = handler(words[1:])
+        try:
+            result = handler(words[1:])
+        except CommandError as error:
+            return [str(error)]
         return result if isinstance(result, list) else [result]
 
     def _apply(self, record):
@@ -36,6 +46,29 @@ class Database:
             entry = self.index.get(args[0])
             if entry is not None:
                 entry.expire_at = args[1]
+        elif op == "HSET":
+            entry = self.index.get(args[0])
+            if entry is None or entry.kind != HASH:
+                entry = Entry(HASH, LinearMap())
+                self.index.put(args[0], entry)
+            entry.value.set(args[1], args[2])
+        elif op in ("LPUSH", "RPUSH"):
+            entry = self.index.get(args[0])
+            if entry is None or entry.kind != LIST:
+                entry = Entry(LIST, [])
+                self.index.put(args[0], entry)
+            if op == "LPUSH":
+                entry.value.insert(0, args[1])
+            else:
+                entry.value.append(args[1])
+        elif op == "INCRBY":
+            entry = self.index.get(args[0])
+            if entry is None:
+                self.index.put(args[0], Entry(STRING, str(args[1])))
+            else:
+                entry.value = str(int(entry.value) + args[1])
+        elif op == "FLUSHDB":
+            self.index.clear()
 
     def _write(self, record):
         self._apply(record)
@@ -52,6 +85,12 @@ class Database:
             return None
         return entry
 
+    def _typed(self, key, kind):
+        entry = self._live(key)
+        if entry is not None and entry.kind != kind:
+            raise CommandError(WRONGTYPE)
+        return entry
+
     def _cmd_set(self, args):
         if len(args) < 2:
             return "ERR wrong number of arguments"
@@ -61,7 +100,7 @@ class Database:
     def _cmd_get(self, args):
         if len(args) != 1:
             return "ERR wrong number of arguments"
-        entry = self._live(args[0])
+        entry = self._typed(args[0], STRING)
         return "" if entry is None else entry.value
 
     def _cmd_del(self, args):
@@ -92,7 +131,7 @@ class Database:
         lines = []
         for key in args:
             entry = self._live(key)
-            lines.append("" if entry is None else entry.value)
+            lines.append(entry.value if entry and entry.kind == STRING else "")
         return lines
 
     def _cmd_expire(self, args):
@@ -101,7 +140,7 @@ class Database:
         try:
             seconds = int(args[1])
         except ValueError:
-            return "ERR value is not an integer or out of range"
+            return NOT_INTEGER
         if self._live(args[0]) is None:
             return "0"
         if seconds <= 0:
@@ -152,3 +191,83 @@ class Database:
             if not entry.is_expired(now)
         ]
         return keys + ["END"]
+
+    def _cmd_hset(self, args):
+        if len(args) < 3 or len(args) % 2 == 0:
+            return "ERR wrong number of arguments"
+        entry = self._typed(args[0], HASH)
+        added = 0
+        for position in range(1, len(args), 2):
+            field, value = args[position], args[position + 1]
+            if entry is None or entry.value.get(field) is None:
+                added += 1
+            self._write(["HSET", args[0], field, value])
+            entry = self.index.get(args[0])
+        return str(added)
+
+    def _cmd_hget(self, args):
+        if len(args) != 2:
+            return "ERR wrong number of arguments"
+        entry = self._typed(args[0], HASH)
+        value = None if entry is None else entry.value.get(args[1])
+        return "" if value is None else value
+
+    def _cmd_hgetall(self, args):
+        if len(args) != 1:
+            return "ERR wrong number of arguments"
+        entry = self._typed(args[0], HASH)
+        lines = []
+        if entry is not None:
+            lines = [f"{field} {value}" for field, value in entry.value.items()]
+        return lines + ["END"]
+
+    def _push(self, op, args):
+        if len(args) < 2:
+            return "ERR wrong number of arguments"
+        self._typed(args[0], LIST)
+        for value in args[1:]:
+            self._write([op, args[0], value])
+        return str(len(self.index.get(args[0]).value))
+
+    def _cmd_lpush(self, args):
+        return self._push("LPUSH", args)
+
+    def _cmd_rpush(self, args):
+        return self._push("RPUSH", args)
+
+    def _cmd_lrange(self, args):
+        if len(args) != 3:
+            return "ERR wrong number of arguments"
+        try:
+            start, stop = int(args[1]), int(args[2])
+        except ValueError:
+            return NOT_INTEGER
+        entry = self._typed(args[0], LIST)
+        items = [] if entry is None else entry.value
+        # negative positions count from the end; stop is included
+        if start < 0:
+            start = max(len(items) + start, 0)
+        if stop < 0:
+            stop = len(items) + stop
+        return items[start : stop + 1] + ["END"]
+
+    def _counter(self, args, step):
+        if len(args) != 1:
+            return "ERR wrong number of arguments"
+        entry = self._typed(args[0], STRING)
+        try:
+            current = 0 if entry is None else int(entry.value)
+        except ValueError:
+            return NOT_INTEGER
+        self._write(["INCRBY", args[0], step])
+        return str(current + step)
+
+    def _cmd_incr(self, args):
+        return self._counter(args, 1)
+
+    def _cmd_decr(self, args):
+        return self._counter(args, -1)
+
+    def _cmd_flushdb(self, args):
+        self._write(["FLUSHDB"])
+        return "OK"
