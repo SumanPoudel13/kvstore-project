@@ -8,7 +8,10 @@ STRING = "string"
 class Entry:
     kind: str
     value: object
+    expire_at: float = None
 
+    def is_expired(self, now):
+        return self.expire_at is not None and now >= self.expire_at
 
 class SortedIndex:
     def __init__(self):
