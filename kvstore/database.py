@@ -67,6 +67,12 @@ class Database:
                 self.index.put(args[0], Entry(STRING, str(args[1])))
             else:
                 entry.value = str(int(entry.value) + args[1])
+        elif op in ("LPOP", "RPOP"):
+            entry = self.index.get(args[0])
+            if entry is not None and entry.value:
+                entry.value.pop(0 if op == "LPOP" else -1)
+                if not entry.value:
+                    self.index.remove(args[0])
         elif op == "FLUSHDB":
             self.index.clear()
 
@@ -271,3 +277,19 @@ class Database:
     def _cmd_flushdb(self, args):
         self._write(["FLUSHDB"])
         return "OK"
+
+    def _pop(self, op, args):
+        if len(args) != 1:
+            return "ERR wrong number of arguments"
+        entry = self._typed(args[0], LIST)
+        if entry is None or not entry.value:
+            return ""
+        value = entry.value[0] if op == "LPOP" else entry.value[-1]
+        self._write([op, args[0]])
+        return value
+
+    def _cmd_lpop(self, args):
+        return self._pop("LPOP", args)
+
+    def _cmd_rpop(self, args):
+        return self._pop("RPOP", args)
