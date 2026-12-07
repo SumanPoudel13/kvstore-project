@@ -32,6 +32,13 @@ class SortedIndex:
             self.keys.insert(position, key)
             self.entries.insert(position, entry)
 
+    def remove(self, key):
+        position, found = self._locate(key)
+        if found:
+            del self.keys[position]
+            del self.entries[position]
+        return found
+
     def range(self, start, end):
         # empty start or end means no limit
         position = bisect_left(self.keys, start) if start else 0
