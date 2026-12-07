@@ -1,0 +1,12 @@
+[project]
+name = "kvstore"
+version = "1.0.0"
+description = "A persistent key-value store with an append-only log"
+requires-python = ">=3.9"
+
+[tool.ruff]
+line-length = 88
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
