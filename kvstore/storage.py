@@ -15,15 +15,27 @@ class AppendLog:
         os.fsync(self._file.fileno())
 
     def replay(self):
+        pending = []
+        in_block = False
         with open(self.path, encoding="utf-8") as handle:
             for line in handle:
                 line = line.strip()
                 if not line:
                     continue
                 try:
-                    yield json.loads(line)
+                    record = json.loads(line)
                 except json.JSONDecodeError:
                     break  # Torn last line from a crash.
+                # transaction records only count once COMMIT is reached
+                if record == ["BEGIN"]:
+                    in_block, pending = True, []
+                elif record == ["COMMIT"]:
+                    yield from pending
+                    in_block, pending = False, []
+                elif in_block:
+                    pending.append(record)
+                else:
+                    yield record
 
     def close(self):
         self._file.close()

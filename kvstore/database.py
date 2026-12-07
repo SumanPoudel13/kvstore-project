@@ -1,3 +1,4 @@
+import copy
 import math
 import time
 
@@ -12,6 +13,8 @@ class Database:
         self.log = AppendLog(path)
         for record in self.log.replay():
             self._apply(record)
+        self._snapshot = None
+        self._pending = []
 
     def close(self):
         self.log.close()
@@ -36,7 +39,10 @@ class Database:
 
     def _write(self, record):
         self._apply(record)
-        self.log.append([record])
+        if self._snapshot is not None:
+            self._pending.append(record)
+        else:
+            self.log.append([record])
 
     def _live(self, key):
         # expired keys are removed when they are next looked up
@@ -113,6 +119,28 @@ class Database:
         if entry.expire_at is None:
             return "-1"
         return str(math.ceil(entry.expire_at - self.clock()))
+
+    def _cmd_begin(self, args):
+        if self._snapshot is not None:
+            return "ERR transaction already in progress"
+        self._snapshot = copy.deepcopy(self.index)
+        self._pending = []
+        return "OK"
+
+    def _cmd_commit(self, args):
+        if self._snapshot is None:
+            return "ERR no transaction in progress"
+        if self._pending:
+            self.log.append([["BEGIN"], *self._pending, ["COMMIT"]])
+        self._snapshot, self._pending = None, []
+        return "OK"
+
+    def _cmd_abort(self, args):
+        if self._snapshot is None:
+            return "ERR no transaction in progress"
+        self.index = self._snapshot
+        self._snapshot, self._pending = None, []
+        return "OK"
 
     def _cmd_range(self, args):
         if len(args) != 2:
